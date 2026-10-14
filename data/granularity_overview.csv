@@ -1,0 +1,24 @@
+Layer,Matched stops,Unique GEOIDs,Stops per region
+tract,2000,231,8.66
+nsa,821,55,14.93
+zcta,2000,47,42.55
+hssa,2000,31,64.52
+gahouse,2000,27,74.07
+city,1546,19,81.37
+superdistrict,2000,19,105.26
+npu,821,18,45.61
+gasenate,2000,13,153.85
+atlcitycouncil,812,12,67.67
+ccdist,2000,12,166.67
+beltlinestatisticalsub,244,8,30.50
+congress,2000,4,500.00
+county,2000,3,666.67
+ccsupdist,869,2,434.50
+aaa,2000,1,2000
+arc21,2000,1,2000
+beltlinestatistical,2000,1,2000
+metrowater15,2000,1,2000
+rc,2000,1,2000
+state,2000,1,2000
+uwga13,2000,1,2000
+arwdb7,3,1,3.00
