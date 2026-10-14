@@ -1,0 +1,9 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[tools]
+uv = "latest"
+
+[tasks.collect]
+description = "Pull and merge the list of MARTA stops with demographic data"
+dir = "{{ config_root }}/data"
+run = "uv run ../src/collect_data.py"
