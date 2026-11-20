@@ -7,3 +7,8 @@ uv = "latest"
 description = "Pull and merge the list of MARTA stops with demographic data"
 dir = "{{ config_root }}/data"
 run = "uv run ../src/collect_data.py"
+
+[tasks.pharmacies]
+description = "Count pharmacies per NSA and measure straight-line, bus, and rail distance for NSAs without one"
+dir = "{{ config_root }}/data"
+run = "uv run ../src/analyze_pharmacies.py"

@@ -218,3 +218,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Data caches (GTFS feed, Overpass responses) - regenerable, not committed
+data/cache/
