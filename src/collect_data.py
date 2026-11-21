@@ -41,9 +41,7 @@ print(f"Loaded {len(stops)} MARTA stops")
 # Discover demographic layers
 # -----------------------------
 
-service_json = requests.get(
-    f"{ACS_SERVICE}?f=pjson"
-).json()
+service_json = requests.get(f"{ACS_SERVICE}?f=pjson").json()
 
 layers = service_json["layers"]
 
@@ -69,18 +67,12 @@ GEOID_CANDIDATES = [
 # -----------------------------
 
 for layer in layers:
-
     layer_id = layer["id"]
     layer_name = layer["name"]
 
     print(f"\nProcessing: {layer_name}")
 
-    geojson_url = (
-        f"{ACS_SERVICE}/{layer_id}/query"
-        "?where=1%3D1"
-        "&outFields=*"
-        "&f=geojson"
-    )
+    geojson_url = f"{ACS_SERVICE}/{layer_id}/query?where=1%3D1&outFields=*&f=geojson"
 
     try:
         polygons = gpd.read_file(geojson_url)
@@ -106,20 +98,14 @@ for layer in layers:
 
         if geoid_field is None:
             geoid_like = [
-                c
-                for c in polygons.columns
-                if "geo" in c.lower()
-                or "id" in c.lower()
+                c for c in polygons.columns if "geo" in c.lower() or "id" in c.lower()
             ]
 
             if geoid_like:
                 geoid_field = geoid_like[0]
 
         if geoid_field is None:
-            print(
-                f"Skipping {layer_name}: "
-                "could not identify GEOID field"
-            )
+            print(f"Skipping {layer_name}: could not identify GEOID field")
             continue
 
         # -------------------------
@@ -142,19 +128,11 @@ for layer in layers:
             how="left",
         )
 
-        new_col = (
-            layer_name
-            .lower()
-            .replace(" ", "_")
-            .replace("/", "_")
-            + "_geoid"
-        )
+        new_col = layer_name.lower().replace(" ", "_").replace("/", "_") + "_geoid"
 
         stops[new_col] = joined[geoid_field].values
 
-        print(
-            f"Added column: {new_col}"
-        )
+        print(f"Added column: {new_col}")
 
     except (
         DataSourceError,
@@ -162,25 +140,17 @@ for layer in layers:
         TypeError,
         KeyError,
     ) as ex:
-        print(
-            f"Layer failed: {layer_name}"
-        )
+        print(f"Layer failed: {layer_name}")
         print(ex)
 
 # -----------------------------
 # Save result
 # -----------------------------
 
-stops.to_file(
-    "marta_stops_with_demographic_geoids.geojson",
-    driver="GeoJSON"
-)
+stops.to_file("marta_stops_with_demographic_geoids.geojson", driver="GeoJSON")
 
-stops.drop(
-    columns="geometry"
-).to_csv(
-    "marta_stops_with_demographic_geoids.csv",
-    index=False
+stops.drop(columns="geometry").to_csv(
+    "marta_stops_with_demographic_geoids.csv", index=False
 )
 
 print("\nDone.")

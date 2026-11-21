@@ -7,16 +7,16 @@
 Usage: uv run verify_paths.py "NSA I03"
 """
 
+import itertools
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import analyze_pharmacies as ap  # noqa: E402
+import networkx as nx
+import pandas as pd
+import shapely
 
-import networkx as nx  # noqa: E402
-import numpy as np  # noqa: E402
-import pandas as pd  # noqa: E402
-import shapely  # noqa: E402
+import analyze_pharmacies as ap
 
 geoid = (sys.argv[1] if len(sys.argv) > 1 else "NSA I03").replace("_", " ")
 
@@ -84,7 +84,7 @@ def label(node):
 
 
 print("path legs:")
-for u, v in zip(path[:-1], path[1:]):
+for u, v in itertools.pairwise(path):
     e = layered[u][v]
     kind = {"ride": "RIDE", "transfer": "WALK-XFER", "walk": "WALK"}[e["kind"]]
     print(f"   {kind} {e['weight']:.0f} m: {label(u)!r} -> {label(v)!r}")

@@ -37,6 +37,7 @@ shortest walking distance, and per NSA by the best-case intersection.
 Caches (data/cache/, gitignored): Overpass response, GTFS feed, walk graph.
 """
 
+import itertools
 import json
 import math
 import time
@@ -82,17 +83,6 @@ RACE_COLUMNS = {
     "pNH_OthRace_e24": "pct_nh_other_2024",
     "pNH_TwoRace_e24": "pct_nh_two_plus_2024",
 }
-
-# Layer 15 of the same service: Atlanta's 25 Neighborhood Planning Units.
-# (Retained for reference only; NPUs are not part of the output tables.)
-NPU_QUERY_URL = (
-    "https://services1.arcgis.com/"
-    "Ug5xGQbHsD8zuZzM/arcgis/rest/services/"
-    "ACS%202024%20Demographic%20RaceEth/FeatureServer/15/query"
-    "?where=1%3D1"
-    "&outFields=GEOID"
-    "&f=geojson"
-)
 
 # Walkable street network (OSM, via osmnx) covering the same metro bbox as
 # the pharmacy fetch, so out-of-city pharmacies are reachable on foot.
@@ -585,7 +575,7 @@ def build_mode_graph(gtfs: dict, route_types: set) -> tuple[nx.Graph, gpd.GeoDat
     edges: dict[tuple[str, str], float] = {}
     for _, trip in stop_times.groupby("trip_id", sort=False):
         values = trip[["stop_id", "along_m"]].to_numpy()
-        for (a, da), (b, db) in zip(values[:-1], values[1:]):
+        for (a, da), (b, db) in itertools.pairwise(values):
             if a == b:
                 continue
             weight = db - da  # along-route distance between the two stops
@@ -692,7 +682,7 @@ def extract_hops(path, layered) -> list:
     """
     hops = []
     current = None
-    for u, v in zip(path[:-1], path[1:]):
+    for u, v in itertools.pairwise(path):
         kind = layered[u][v]["kind"]
         if kind != "ride":
             if current:
@@ -728,7 +718,7 @@ def transit_legs(layered: nx.DiGraph, src_candidates, dst_candidates) -> dict | 
     try:
         total, path = nx.single_source_dijkstra(layered, src, dst, weight="weight")
         ride = 0.0
-        for u, v in zip(path[:-1], path[1:]):
+        for u, v in itertools.pairwise(path):
             edge = layered[u][v]
             if edge["kind"] == "ride":
                 ride += edge["weight"]
