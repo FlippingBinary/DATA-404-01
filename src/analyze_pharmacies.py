@@ -3,35 +3,42 @@
 # dependencies = [
 #     "geopandas",
 #     "networkx",
+#     "osmnx",
 #     "requests",
+#     "scikit-learn",
 # ]
 # ///
 """Pharmacy access analysis for MARTA NSAs (Neighborhood Statistical Areas).
 
-For every NSA polygon (ACS 2024 layer 16, City of Atlanta):
-  1. Count pharmacies located within it (OpenStreetMap amenities).
-  2. For NSAs with no pharmacy at all:
-       - straight-line distance to the nearest pharmacy
-       - shortest-path distance along the MARTA network to that same
-         pharmacy, measured separately on the bus graph and the rail
-         graph, using true along-route distances derived from GTFS
-         shapes.txt (stops projected onto their trip's alignment),
-         with at most MAX_TRANSFERS transfers. Without a transfer cap,
-         chains of short walking hops between nearby stops degenerate
-         into unrealistic "trips" (paths with a dozen transfers). A
-         null distance means the mode cannot make the trip within the
-         transfer budget at all.
+Produces three tables (written to data/):
+  - nsa_pharmacy_access.csv  one row per NSA: counts, 2024 ACS income levels,
+                             race/ethnicity shares, the centroid-based model
+                             (straight-line nearest pharmacy from the NSA
+                             representative point + bus/rail trips to it,
+                             with boarding stops of each hop), and the
+                             intersection-based augmentation (per-mode
+                             best/worst distances to each intersection's own
+                             nearest pharmacy, both endpoint pharmacies
+                             identified)
+  - bus_stop_pharmacy_walk.csv  one row per MARTA bus stop inside an NSA, with
+                             its true street-network walking distance to the
+                             walking-nearest pharmacy (wherever it is)
+  - intersection_pharmacy_access.csv  one row per city intersection (walk
+                             network nodes where 3+ street segments meet), with
+                             the NSA it falls inside (blank on NSA boundaries)
+                             and per-mode nearest pharmacy + distance
 
-Outputs (written to data/):
-  - nsa_pharmacy_access.csv  one row per NSA with counts, distances, and
-                             2024 ACS income levels (median household
-                             income, per-capita income, low-income share)
-  - pharmacies.geojson       the pharmacy points used
+Walking distances use the cached OSM walk network (data/cache/, one-time
+download via osmnx); transit distances use the transfer-capped GTFS bus/rail
+graphs built from shapes.txt. Nearest-pharmacy selection never uses an NSA
+representative point: it is resolved per bus stop and per intersection by
+shortest walking distance, and per NSA by the best-case intersection.
 
-Caches (data/cache/, gitignored): Overpass raw response, GTFS feed.
+Caches (data/cache/, gitignored): Overpass response, GTFS feed, walk graph.
 """
 
 import json
+import math
 import time
 import zipfile
 from pathlib import Path
@@ -42,7 +49,7 @@ import numpy as np
 import pandas as pd
 import requests
 import shapely
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 # -----------------------------
 # Configuration
@@ -77,6 +84,7 @@ RACE_COLUMNS = {
 }
 
 # Layer 15 of the same service: Atlanta's 25 Neighborhood Planning Units.
+# (Retained for reference only; NPUs are not part of the output tables.)
 NPU_QUERY_URL = (
     "https://services1.arcgis.com/"
     "Ug5xGQbHsD8zuZzM/arcgis/rest/services/"
@@ -85,6 +93,12 @@ NPU_QUERY_URL = (
     "&outFields=GEOID"
     "&f=geojson"
 )
+
+# Walkable street network (OSM, via osmnx) covering the same metro bbox as
+# the pharmacy fetch, so out-of-city pharmacies are reachable on foot.
+WALK_BBOX = (-84.68, 33.58, -84.18, 33.92)  # west, south, east, north
+WALK_GRAPH_CACHE = CACHE_DIR / "atlanta_walk.graphml"
+INTERSECTION_MIN_DEGREE = 3  # nodes where 3+ walkable segments meet
 
 # Same publisher and 2024 vintage as the NSA polygons; layer 16 is the NSA
 # geography. mMedHHInc = median household income, rPerCapitaInc = per capita
@@ -159,42 +173,143 @@ def load_nsas() -> gpd.GeoDataFrame:
     return nsas
 
 
-def load_npus() -> gpd.GeoDataFrame:
-    """Atlanta NPU polygons; GEOID format is e.g. 'NPUJ'."""
-    npus = gpd.read_file(NPU_QUERY_URL)
-    npus = npus[["GEOID", "geometry"]].copy()
-    npus["npu"] = npus["GEOID"].str.removeprefix("NPU")
-    # Drop GEOID so gpd.overlay does not rename colliding columns.
-    npus = npus.drop(columns="GEOID")
-    print(f"Loaded {len(npus)} NPU polygons")
-    return npus
+# -----------------------------
+# Walkable street network (OSM via osmnx)
+# -----------------------------
 
 
-def npu_overlap_labels(nsas: gpd.GeoDataFrame, npus: gpd.GeoDataFrame) -> pd.Series:
-    """For each NSA, the NPUs it overlaps with their area share.
+def ensure_walk_network() -> "nx.Graph":
+    """Cached undirected walkable street graph for the metro bbox."""
+    import osmnx as ox
 
-    Returns a Series indexed by nsa_geoid with strings like 'J (78%), I (22%)',
-    ordered by share of the NSA's area inside each NPU.
-    """
-    intersections = gpd.overlay(nsas, npus, how="intersection", keep_geom_type=True)
-    intersections["share"] = (
-        intersections.area
-        / nsas.set_index("GEOID").loc[intersections["GEOID"]].area.to_numpy()
+    if WALK_GRAPH_CACHE.exists():
+        print(f"Using cached walk network: {WALK_GRAPH_CACHE}")
+        return ox.load_graphml(WALK_GRAPH_CACHE)
+
+    print(f"Downloading walk network for bbox {WALK_BBOX} (one-time)...")
+    # Identify the app per Overpass usage policy; prefer the NA instance
+    # over the overloaded main server.
+    if hasattr(ox.settings, "overpass_url"):
+        ox.settings.overpass_url = "https://ovp.dresel.systems/api-na/interpreter"
+    ox.settings.overpass_timeout = 900
+
+    G = ox.graph_from_bbox(
+        bbox=WALK_BBOX, network_type="walk", simplify=True, retain_all=True
     )
+    G = ox.convert.to_undirected(G)
+    print(f"Walk network: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges")
 
-    labels = []
-    for geoid, group in intersections.groupby("GEOID"):
-        ordered = group.sort_values("share", ascending=False)
-        labels.append(
-            (
-                geoid,
-                ", ".join(
-                    f"{row.npu} ({row.share:.0%})" for row in ordered.itertuples()
-                ),
+    WALK_GRAPH_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    ox.save_graphml(G, WALK_GRAPH_CACHE)
+    print(f"Saved walk network cache: {WALK_GRAPH_CACHE}")
+    return G
+
+
+def bridge_components(walk_graph) -> "nx.Graph":
+    """Connect every disconnected component to the rest of the network.
+
+    Street islands are artifacts of the OSM extract (a connecting way is
+    missing or excluded by the network filter), not of the real world, so
+    each component is joined to the main network by a bridge edge between
+    its nearest node pair, weighted by the straight-line distance between
+    them. Without this, intersections and stops on such components would
+    have no nearest pharmacy at all.
+    """
+    components = sorted(nx.connected_components(walk_graph), key=len, reverse=True)
+    print(f"Walk network components: {len(components)}")
+    if len(components) <= 1:
+        return walk_graph
+
+    main_nodes = list(components[0])
+    main_lats = [walk_graph.nodes[n]["y"] for n in main_nodes]
+    main_lons = [walk_graph.nodes[n]["x"] for n in main_nodes]
+    tree = shapely.STRtree(gpd.points_from_xy(main_lons, main_lats))
+
+    bridges = 0
+    max_bridge_m = 0.0
+    for component in components[1:]:
+        best = None
+        for node in component:
+            point = Point(walk_graph.nodes[node]["x"], walk_graph.nodes[node]["y"])
+            i = int(np.atleast_1d(tree.query_nearest(point))[0])
+            other = main_nodes[i]
+            lat1, lon1 = walk_graph.nodes[node]["y"], walk_graph.nodes[node]["x"]
+            lat2, lon2 = main_lats[i], main_lons[i]
+            d_m = (
+                6371000
+                * 2
+                * math.asin(
+                    math.sqrt(
+                        math.sin(math.radians(lat2 - lat1) / 2) ** 2
+                        + math.cos(math.radians(lat1))
+                        * math.cos(math.radians(lat2))
+                        * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+                    )
+                )
             )
-        )
+            if best is None or d_m < best[0]:
+                best = (d_m, node, other)
+        if best is None:
+            continue
+        d_m, node, other = best
+        walk_graph.add_edge(node, other, length=d_m, kind="bridge")
+        bridges += 1
+        max_bridge_m = max(max_bridge_m, d_m)
 
-    return pd.Series(dict(labels), name="npus")
+    print(
+        f"Bridged {bridges} street islands to the main network "
+        f"(longest bridge {max_bridge_m:.0f} m)"
+    )
+    return walk_graph
+
+
+def multi_source_nearest_labeled(graph, seeds, weight_of) -> tuple[dict, dict]:
+    """Dijkstra from several seed nodes, remembering which seed won.
+
+    seeds: {node: (initial_cost, label)}; weight_of(u, v, edge_attrs) -> cost.
+    Returns (dist, label): per-node shortest cost and the winning label.
+    """
+    import heapq
+
+    dist: dict = {}
+    label: dict = {}
+    heap = []
+    counter = 0
+    for node, (cost, lab) in seeds.items():
+        if cost < dist.get(node, float("inf")):
+            dist[node] = cost
+            label[node] = lab
+            heapq.heappush(heap, (cost, counter, node))
+            counter += 1
+
+    adjacency = graph.adj if hasattr(graph, "adj") else graph
+    while heap:
+        d, _, node = heapq.heappop(heap)
+        if d > dist.get(node, float("inf")):
+            continue
+        lab = label[node]
+        for nbr, edges in adjacency[node].items():
+            weight = weight_of(edges)
+            nd = d + weight
+            if nd < dist.get(nbr, float("inf")):
+                dist[nbr] = nd
+                label[nbr] = lab
+                heapq.heappush(heap, (nd, counter, nbr))
+                counter += 1
+
+    return dist, label
+
+
+def walk_edge_weight(edge_attrs) -> float:
+    """Weight of a street edge for a MultiGraph adjacency entry."""
+    if isinstance(edge_attrs, dict) and "length" in edge_attrs:
+        return edge_attrs["length"]
+    return min(attrs.get("length", float("inf")) for attrs in edge_attrs.values())
+
+
+def transit_edge_weight(edge_attrs) -> float:
+    """Weight of a layered transit-graph edge (DiGraph adjacency entry)."""
+    return edge_attrs["weight"]
 
 
 def load_income() -> pd.DataFrame:
@@ -274,11 +389,24 @@ def load_pharmacies() -> gpd.GeoDataFrame:
             ):
                 kinds.append(tags[key])
 
+        # display name: OSM name, else street address -- a blank name cell
+        # would read as missing data
+        name = tags.get("name")
+        if not name and tags.get("addr:street"):
+            name = " ".join(
+                part
+                for part in (
+                    tags.get("addr:housenumber"),
+                    tags.get("addr:street"),
+                )
+                if part
+            )
+
         rows.append(
             {
                 "osm_type": element["type"],
                 "osm_id": element["id"],
-                "name": tags.get("name"),
+                "name": name,
                 "dispensing": tags.get("dispensing"),
                 "kinds": ";".join(dict.fromkeys(kinds)),
                 "longitude": lon,
@@ -299,7 +427,7 @@ def load_pharmacies() -> gpd.GeoDataFrame:
 
 
 # -----------------------------
-# Counts and straight-line distance
+# Counts
 # -----------------------------
 
 
@@ -314,8 +442,15 @@ def count_pharmacies(nsas: gpd.GeoDataFrame, pharmacies: gpd.GeoDataFrame) -> pd
     return counts.reindex(nsas["GEOID"], fill_value=0)
 
 
+def pharmacy_identity(pharmacies: gpd.GeoDataFrame, index: int) -> tuple:
+    """(name, 'type/id') for the pharmacy at position index."""
+    row = pharmacies.iloc[index]
+    return row["name"], f"{row['osm_type']}/{row['osm_id']}"
+
+
 def nearest_pharmacy(point, pharmacies: gpd.GeoDataFrame):
-    """(distance_m, name, osm id, geometry) of the closest pharmacy."""
+    """(distance_m, name, osm id, geometry) of the straight-line-nearest
+    pharmacy to a point (the centroid-based model's selection rule)."""
     distances = pharmacies.geometry.distance(point)
     i = int(np.argmin(distances.to_numpy()))
     row = pharmacies.iloc[i]
@@ -547,10 +682,38 @@ def build_transfer_capped_graph(
     return layered
 
 
+def extract_hops(path, layered) -> list:
+    """Ordered stop sequences for each ride leg in a layered path.
+
+    A hop is one maximal ride leg; its list holds every stop traversed on
+    that leg, boarding stop first, alighting stop last. Layered node ids are
+    (stop_id, layer) tuples; the query super-nodes are plain strings and only
+    ever appear on walk edges, never inside a ride leg.
+    """
+    hops = []
+    current = None
+    for u, v in zip(path[:-1], path[1:]):
+        kind = layered[u][v]["kind"]
+        if kind != "ride":
+            if current:
+                hops.append(current)
+                current = None
+            continue
+        if current is None:
+            current = [u[0] if isinstance(u, tuple) else u]
+        current.append(v[0] if isinstance(v, tuple) else v)
+    if current:
+        hops.append(current)
+    return hops
+
+
 def transit_legs(layered: nx.DiGraph, src_candidates, dst_candidates) -> dict | None:
     """Shortest path over the transfer-capped network.
 
-    Returns total/ride/walk (meters) and transfer count, or None when the
+    Returns total/ride/walk (meters), the stop sequences of each ride leg
+    (hops), and the number of transfers -- a transfer is a change between
+    two ride legs, no matter how much walking it involves; walking before
+    the first or after the last ride is just walking. Returns None when the
     mode cannot connect the endpoints within the transfer budget.
     """
     src, dst = "__query_src__", "__query_dst__"
@@ -565,24 +728,254 @@ def transit_legs(layered: nx.DiGraph, src_candidates, dst_candidates) -> dict | 
     try:
         total, path = nx.single_source_dijkstra(layered, src, dst, weight="weight")
         ride = 0.0
-        transfers = 0
         for u, v in zip(path[:-1], path[1:]):
             edge = layered[u][v]
             if edge["kind"] == "ride":
                 ride += edge["weight"]
-            elif edge["kind"] == "transfer":
-                transfers += 1
+        hops = extract_hops(path, layered)
+        transfers = max(0, len(hops) - 1)
         return {
             "total_m": total,
             "ride_m": ride,
             "walk_m": total - ride,  # endpoint walks + in-network transfers
             "transfers": transfers,
+            "hops": hops,
         }
     except nx.NetworkXNoPath:
         return None
     finally:
         layered.remove_node(src)
         layered.remove_node(dst)
+
+
+# -----------------------------
+# Per-mode nearest pharmacy labels (transit)
+# -----------------------------
+
+
+def mode_stop_labels(layered, tree, ids, geoms, pharmacies) -> dict:
+    """Best trip (ride + destination walk) from each stop of a mode.
+
+    One labeled backward multi-source Dijkstra over the transfer-capped
+    graph, seeded from every pharmacy's destination stop set at every layer.
+    Returns {stop_id: (total_m, pharmacy_index)}.
+    """
+    seeds = {}
+    for p_idx in range(len(pharmacies)):
+        ph_geom = pharmacies.geometry.iloc[p_idx]
+        for stop_id, walk_m in walk_candidates(tree, ids, geoms, ph_geom):
+            for k in range(MAX_TRANSFERS + 1):
+                node = (stop_id, k)
+                if walk_m < seeds.get(node, (float("inf"), None))[0]:
+                    seeds[node] = (walk_m, p_idx)
+
+    reversed_graph = layered.reverse(copy=True)
+    dist, label = multi_source_nearest_labeled(
+        reversed_graph, seeds, transit_edge_weight
+    )
+    labels = {}
+    for node, d in dist.items():
+        if isinstance(node, tuple) and node[1] == 0:
+            labels[node[0]] = (d, label[node])
+    return labels
+
+
+# -----------------------------
+# Tables
+# -----------------------------
+
+
+def build_stops_table(
+    bus_stops, nsas, walk_graph, walk_dist, walk_label, pharmacies
+) -> pd.DataFrame:
+    """One row per MARTA bus stop in the city: walking distance to the
+    walking-nearest pharmacy (wherever it is)."""
+    import osmnx as ox
+
+    joined = gpd.sjoin(
+        bus_stops[["stop_id", "stop_name", "geometry"]],
+        nsas[["GEOID", "Name", "geometry"]],
+        how="left",
+        predicate="within",
+    )
+    # prefer an NSA assignment over a boundary-blank on duplicates
+    joined = joined.sort_values("Name", na_position="last").drop_duplicates(
+        subset="stop_id", keep="first"
+    )
+
+    dissolved = nsas.geometry.union_all().buffer(0.1)
+    joined_wgs = joined.to_crs("EPSG:4326")
+    nodes = ox.distance.nearest_nodes(
+        walk_graph,
+        X=joined_wgs.geometry.x.to_numpy(),
+        Y=joined_wgs.geometry.y.to_numpy(),
+    )
+
+    rows = []
+    skipped_outside = 0
+    unlabeled = 0
+    for (_, stop_row), node in zip(joined.iterrows(), nodes):
+        if not dissolved.covers(stop_row.geometry):
+            skipped_outside += 1
+            continue
+        if node not in walk_dist:
+            unlabeled += 1
+            continue
+        ph_name, ph_osm = pharmacy_identity(pharmacies, walk_label[node])
+        rows.append(
+            {
+                "stop_id": stop_row["stop_id"],
+                "stop_name": stop_row["stop_name"],
+                "nsa_name": stop_row["Name"] if pd.notna(stop_row["Name"]) else None,
+                "nearest_pharmacy_name": ph_name,
+                "nearest_pharmacy_osm": ph_osm,
+                "walk_mi": walk_dist[node] / METERS_PER_MILE,
+            }
+        )
+
+    if skipped_outside:
+        print(f"  dropped {skipped_outside} stops outside the NSA footprint")
+    if unlabeled:
+        print(
+            f"  WARNING: {unlabeled} stops are on street components with no "
+            f"reachable pharmacy; left out"
+        )
+    table = pd.DataFrame(rows)
+    print(f"Bus stop table: {len(table)} stops")
+    return table
+
+
+def build_intersections_table(
+    walk_graph, node_ids, nsas, walk_dist, walk_label, pharmacies, transit_label_sets
+) -> pd.DataFrame:
+    """One row per city intersection (walk-network node meeting 3+ street
+    segments, counted on the raw network before bridging), with per-mode
+    nearest pharmacy and distance."""
+    print(f"Intersections (nodes meeting 3+ segments): {len(node_ids)}")
+
+    xs = [walk_graph.nodes[n]["x"] for n in node_ids]
+    ys = [walk_graph.nodes[n]["y"] for n in node_ids]
+    points = gpd.GeoDataFrame(
+        {"osmid": node_ids, "longitude": xs, "latitude": ys},
+        geometry=gpd.points_from_xy(xs, ys),
+        crs="EPSG:4326",
+    ).to_crs(CRS)
+
+    joined = gpd.sjoin(
+        points,
+        nsas[["GEOID", "Name", "geometry"]],
+        how="left",
+        predicate="within",
+    )
+    joined = joined.sort_values("Name", na_position="last").drop_duplicates(
+        subset="osmid", keep="first"
+    )
+    dissolved = nsas.geometry.union_all().buffer(0.1)
+    outside = joined["Name"].isna() & ~joined.geometry.map(
+        lambda g: dissolved.covers(g)
+    )
+    n_outside = int(outside.sum())
+    joined = joined[~outside]
+    n_blank = int(joined["Name"].isna().sum())
+    n_inside = int(joined["Name"].notna().sum())
+    print(
+        f"  {n_inside} inside exactly one NSA, {n_blank} on NSA boundaries "
+        f"(blank), {n_outside} outside the city (dropped)"
+    )
+
+    rows = []
+    for point_row in joined.itertuples():
+        row = {
+            "osmid": point_row.osmid,
+            "longitude": point_row.longitude,
+            "latitude": point_row.latitude,
+            "nsa_name": point_row.Name if pd.notna(point_row.Name) else None,
+        }
+
+        if point_row.osmid in walk_dist:
+            p_idx = walk_label[point_row.osmid]
+            ph_name, ph_osm = pharmacy_identity(pharmacies, p_idx)
+            row["walk_mi"] = walk_dist[point_row.osmid] / METERS_PER_MILE
+            row["walk_nearest_pharmacy_name"] = ph_name
+            row["walk_nearest_pharmacy_osm"] = ph_osm
+        else:
+            row["walk_mi"] = None
+            row["walk_nearest_pharmacy_name"] = None
+            row["walk_nearest_pharmacy_osm"] = None
+
+        for mode, _layered, tree, ids, geoms, labels in transit_label_sets:
+            best = None
+            for stop_id, walk_m in walk_candidates(
+                tree, ids, geoms, point_row.geometry
+            ):
+                entry = labels.get(stop_id)
+                if entry is None:
+                    continue
+                total = walk_m + entry[0]
+                if best is None or total < best[0]:
+                    best = (total, entry[1])
+            if best is None:
+                row[f"{mode}_mi"] = None
+                row[f"{mode}_nearest_pharmacy_name"] = None
+                row[f"{mode}_nearest_pharmacy_osm"] = None
+            else:
+                total_m, p_idx = best
+                ph_name, ph_osm = pharmacy_identity(pharmacies, p_idx)
+                row[f"{mode}_mi"] = total_m / METERS_PER_MILE
+                row[f"{mode}_nearest_pharmacy_name"] = ph_name
+                row[f"{mode}_nearest_pharmacy_osm"] = ph_osm
+
+        rows.append(row)
+
+    return pd.DataFrame(rows)
+
+
+def aggregate_nsas_from_intersections(intersections: pd.DataFrame) -> pd.DataFrame:
+    """Per-NSA per-mode best/worst distance to each intersection's own
+    mode-nearest pharmacy, with the pharmacy of each endpoint identified.
+
+    best = the shortest distance from any intersection in the NSA to that
+    intersection's nearest pharmacy (by mode); worst = the longest. The two
+    endpoints generally identify different pharmacies.
+    """
+    assigned = intersections[intersections["nsa_name"].notna()]
+    records = {}
+
+    for nsa_name, group in assigned.groupby("nsa_name"):
+        rec = {"nsa_name": nsa_name}
+        for mode in ("walk", "bus", "rail"):
+            col = f"{mode}_mi"
+            sub = group[group[col].notna()]
+            if sub.empty:
+                for key in (
+                    "best_mi",
+                    "worst_mi",
+                    "avg_mi",
+                    "best_pharmacy_name",
+                    "best_pharmacy_osm",
+                    "worst_pharmacy_name",
+                    "worst_pharmacy_osm",
+                ):
+                    rec[f"{mode}_{key}"] = None
+                continue
+            best_row = sub.loc[sub[col].idxmin()]
+            worst_row = sub.loc[sub[col].idxmax()]
+            rec[f"{mode}_best_mi"] = float(best_row[col])
+            rec[f"{mode}_worst_mi"] = float(worst_row[col])
+            rec[f"{mode}_avg_mi"] = float(sub[col].mean())
+            rec[f"{mode}_best_pharmacy_name"] = best_row[
+                f"{mode}_nearest_pharmacy_name"
+            ]
+            rec[f"{mode}_best_pharmacy_osm"] = best_row[f"{mode}_nearest_pharmacy_osm"]
+            rec[f"{mode}_worst_pharmacy_name"] = worst_row[
+                f"{mode}_nearest_pharmacy_name"
+            ]
+            rec[f"{mode}_worst_pharmacy_osm"] = worst_row[
+                f"{mode}_nearest_pharmacy_osm"
+            ]
+        records[nsa_name] = rec
+
+    return pd.DataFrame.from_dict(records, orient="index")
 
 
 # -----------------------------
@@ -624,82 +1017,174 @@ def main() -> None:
     rail_ids = rail_stops.stop_id.tolist()
     rail_geoms = rail_stops.geometry.to_numpy()
 
-    rows = []
+    print("Loading walkable street network...")
+    walk_graph = ensure_walk_network()
 
-    for nsa in nsas.itertuples():
+    # city intersections are defined on the raw street network: bridge edges
+    # (added next) must not turn street bends into intersections
+    intersection_node_ids = [
+        n for n in walk_graph.nodes if len(walk_graph.adj[n]) >= INTERSECTION_MIN_DEGREE
+    ]
+    walk_graph = bridge_components(walk_graph)
+
+    # Snap pharmacies to the walk network; label every node with the
+    # walking-nearest pharmacy in one multi-source pass.
+    import osmnx as ox
+
+    # snapping must use lon/lat, not the projected analysis CRS
+    pharmacies_wgs = pharmacies.to_crs("EPSG:4326")
+    ph_nodes, ph_snap = ox.distance.nearest_nodes(
+        walk_graph,
+        X=pharmacies_wgs.geometry.x.to_numpy(),
+        Y=pharmacies_wgs.geometry.y.to_numpy(),
+        return_dist=True,
+    )
+    print(f"Pharmacy snap distances: max {float(np.max(ph_snap)):.0f} m")
+    seeds = {node: (0.0, p_idx) for p_idx, node in enumerate(ph_nodes)}
+    walk_dist, walk_label = multi_source_nearest_labeled(
+        walk_graph, seeds, walk_edge_weight
+    )
+    print(f"Walk labels resolved for {len(walk_dist)} network nodes")
+
+    transit_label_sets = (
+        (
+            "bus",
+            bus_layered,
+            bus_tree,
+            bus_ids,
+            bus_geoms,
+            mode_stop_labels(bus_layered, bus_tree, bus_ids, bus_geoms, pharmacies),
+        ),
+        (
+            "rail",
+            rail_layered,
+            rail_tree,
+            rail_ids,
+            rail_geoms,
+            mode_stop_labels(rail_layered, rail_tree, rail_ids, rail_geoms, pharmacies),
+        ),
+    )
+
+    # ---- bus stop table ----
+    print("Building bus stop walking-distance table...")
+    stops_table = build_stops_table(
+        bus_stops, nsas, walk_graph, walk_dist, walk_label, pharmacies
+    )
+    stops_table.to_csv(DATA_DIR / "bus_stop_pharmacy_walk.csv", index=False)
+    print(f"Wrote {DATA_DIR / 'bus_stop_pharmacy_walk.csv'} ({len(stops_table)} rows)")
+
+    # ---- intersections table ----
+    print("Building intersections table...")
+    intersections = build_intersections_table(
+        walk_graph,
+        intersection_node_ids,
+        nsas,
+        walk_dist,
+        walk_label,
+        pharmacies,
+        transit_label_sets,
+    )
+    intersections.to_csv(DATA_DIR / "intersection_pharmacy_access.csv", index=False)
+    print(
+        f"Wrote {DATA_DIR / 'intersection_pharmacy_access.csv'} "
+        f"({len(intersections)} rows)"
+    )
+
+    # ---- NSA table ----
+    nsa_summary = aggregate_nsas_from_intersections(intersections)
+    nsas_named = nsas.rename(columns={"Name": "nsa_name"})
+
+    rows = []
+    for nsa in nsas_named.itertuples():
         row = {
-            "nsa_geoid": nsa.GEOID,
-            "nsa_name": nsa.Name,
+            "nsa_name": nsa.nsa_name,
             "tot_pop_2024": nsa.tot_pop_2024,
             "pharmacy_count": int(counts[nsa.GEOID]),
         }
 
-        if row["pharmacy_count"] == 0:
-            origin = nsa.geometry.representative_point()
-            distance_m, ph_name, ph_osm, ph_geom = nearest_pharmacy(origin, pharmacies)
+        # centroid-based model (retained): straight-line nearest pharmacy
+        # from the NSA representative point, with transit trips from stops
+        # near that point to that same pharmacy
+        origin = nsa.geometry.representative_point()
+        distance_m, ph_name, ph_osm, ph_geom = nearest_pharmacy(origin, pharmacies)
+        row.update(
+            {
+                "nearest_pharmacy_name": ph_name,
+                "nearest_pharmacy_osm": ph_osm,
+                "straight_line_mi": distance_m / METERS_PER_MILE,
+            }
+        )
 
-            row.update(
-                {
-                    "nearest_pharmacy_name": ph_name,
-                    "nearest_pharmacy_osm": ph_osm,
-                    "straight_line_mi": distance_m / METERS_PER_MILE,
-                }
-            )
+        for mode, layered, tree, ids, geoms in (
+            ("bus", bus_layered, bus_tree, bus_ids, bus_geoms),
+            ("rail", rail_layered, rail_tree, rail_ids, rail_geoms),
+        ):
+            src_candidates = walk_candidates(tree, ids, geoms, origin)
+            dst_candidates = walk_candidates(tree, ids, geoms, ph_geom)
+            legs = transit_legs(layered, src_candidates, dst_candidates)
+            if legs is None:
+                for key in ("total_mi", "ride_mi", "walk_mi", "transfers"):
+                    row[f"{mode}_{key}"] = None
+                hops = [None] * (MAX_TRANSFERS + 1)
+            else:
+                row[f"{mode}_total_mi"] = legs["total_m"] / METERS_PER_MILE
+                row[f"{mode}_ride_mi"] = legs["ride_m"] / METERS_PER_MILE
+                row[f"{mode}_walk_mi"] = legs["walk_m"] / METERS_PER_MILE
+                row[f"{mode}_transfers"] = legs["transfers"]
+                hops = legs["hops"] + [None] * (MAX_TRANSFERS + 1 - len(legs["hops"]))
+            # each hop cell holds THE stop where that ride leg boards -- the
+            # first stop of the leg's route; empty when the trip concludes
+            # with fewer legs
+            for hop_name, leg_stops in zip(("first", "second", "third"), hops):
+                row[f"{mode}_{hop_name}_hop_stop"] = leg_stops[0] if leg_stops else None
 
+        # intersection-based augmentation: per-mode best/worst distances,
+        # each endpoint being some intersection's own nearest pharmacy
+        summary = (
+            nsa_summary.loc[nsa.nsa_name] if nsa.nsa_name in nsa_summary.index else None
+        )
+        if summary is None:
             print(
-                f"{nsa.GEOID} ({nsa.Name}): nearest pharmacy {ph_name!r} "
-                f"{distance_m:.0f} m away; routing..."
+                f"WARNING: {nsa.GEOID} ({nsa.nsa_name}) has no assigned "
+                f"intersections; per-mode best/worst left blank"
             )
-
-            for mode, layered, tree, ids, geoms in (
-                ("bus", bus_layered, bus_tree, bus_ids, bus_geoms),
-                ("rail", rail_layered, rail_tree, rail_ids, rail_geoms),
-            ):
-                src = walk_candidates(tree, ids, geoms, origin)
-                dst = walk_candidates(tree, ids, geoms, ph_geom)
-                legs = transit_legs(layered, src, dst)
-                if legs is None:
-                    row[f"{mode}_total_mi"] = None
-                    row[f"{mode}_ride_mi"] = None
-                    row[f"{mode}_walk_mi"] = None
-                    row[f"{mode}_transfers"] = None
-                else:
-                    row[f"{mode}_total_mi"] = legs["total_m"] / METERS_PER_MILE
-                    row[f"{mode}_ride_mi"] = legs["ride_m"] / METERS_PER_MILE
-                    row[f"{mode}_walk_mi"] = legs["walk_m"] / METERS_PER_MILE
-                    row[f"{mode}_transfers"] = legs["transfers"]
+        else:
+            for mode in ("walk", "bus", "rail"):
+                for key in (
+                    "best_pharmacy_name",
+                    "best_pharmacy_osm",
+                    "best_mi",
+                    "avg_mi",
+                    "worst_pharmacy_name",
+                    "worst_pharmacy_osm",
+                    "worst_mi",
+                ):
+                    row[f"{mode}_{key}"] = summary.get(f"{mode}_{key}")
 
         rows.append(row)
 
     output = pd.DataFrame(rows)
 
-    race = nsas[["GEOID", *RACE_COLUMNS.values()]].rename(
-        columns={"GEOID": "nsa_geoid"}
-    )
-    output = output.merge(race, how="left", on="nsa_geoid")
-
+    # demographic and income attributes join by NSA name; the GEOID never
+    # reaches the output table
+    nsas_named = nsas.rename(columns={"Name": "nsa_name"})
     income = load_income()
-    output = output.merge(income, how="left", left_on="nsa_geoid", right_on="GEOID")
-    if output["total_households_2024"].isna().any():
-        missing = output.loc[
-            output["total_households_2024"].isna(), "nsa_geoid"
-        ].tolist()
-        raise RuntimeError(f"Income data missing for NSAs: {missing}")
-    output = output.drop(columns="GEOID")
-
-    npus = load_npus().to_crs(CRS)
+    nsas_named = nsas_named.merge(income, how="left", left_on="GEOID", right_on="GEOID")
+    attribute_columns = [
+        *RACE_COLUMNS.values(),
+        *INCOME_COLUMNS.values(),
+    ]
     output = output.merge(
-        npu_overlap_labels(nsas, npus),
-        how="left",
-        left_on="nsa_geoid",
-        right_index=True,
+        nsas_named[["nsa_name", *attribute_columns]], how="left", on="nsa_name"
     )
-    if output["npus"].isna().any():
-        missing = output.loc[output["npus"].isna(), "nsa_geoid"].tolist()
-        raise RuntimeError(f"No NPU overlap found for NSAs: {missing}")
+    if output[attribute_columns].isna().all(axis=1).any():
+        missing = output.loc[
+            output[attribute_columns].isna().all(axis=1), "nsa_name"
+        ].tolist()
+        raise RuntimeError(f"Demographic/income data missing for NSAs: {missing}")
 
-    # Every category set should sum to ~100 (small rounding drift is fine);
-    # null shares only occur for zero-population NSAs.
+    # every category set should sum to ~100 (small rounding drift is fine);
+    # null shares only occur for zero-population NSAs
     race_sums = output[list(RACE_COLUMNS.values())].sum(axis=1)
     populated = output[output["tot_pop_2024"] > 0]
     drift = race_sums[populated.index].sub(100).abs()
@@ -725,25 +1210,25 @@ def main() -> None:
             return float("nan")
         return (group[column].fillna(0) * population).sum() / denominator
 
+    with_ph = output[output.pharmacy_count > 0]
     print(
         "\nRace comparison (population-weighted shares, 2024):"
         f"\n  NSAs with a pharmacy:    "
-        f"{population_weighted_share(output[output.pharmacy_count > 0], 'pct_nh_white_2024'):.1f}% White, "
-        f"{population_weighted_share(output[output.pharmacy_count > 0], 'pct_nh_black_2024'):.1f}% Black, "
-        f"{population_weighted_share(output[output.pharmacy_count > 0], 'pct_hispanic_2024'):.1f}% Hispanic, "
-        f"{population_weighted_share(output[output.pharmacy_count > 0], 'pct_nh_asian_2024'):.1f}% Asian"
+        f"{population_weighted_share(with_ph, 'pct_nh_white_2024'):.1f}% White, "
+        f"{population_weighted_share(with_ph, 'pct_nh_black_2024'):.1f}% Black, "
+        f"{population_weighted_share(with_ph, 'pct_hispanic_2024'):.1f}% Hispanic, "
+        f"{population_weighted_share(with_ph, 'pct_nh_asian_2024'):.1f}% Asian"
         f"\n  NSAs without a pharmacy: "
         f"{population_weighted_share(zero_rows, 'pct_nh_white_2024'):.1f}% White, "
         f"{population_weighted_share(zero_rows, 'pct_nh_black_2024'):.1f}% Black, "
         f"{population_weighted_share(zero_rows, 'pct_hispanic_2024'):.1f}% Hispanic, "
         f"{population_weighted_share(zero_rows, 'pct_nh_asian_2024'):.1f}% Asian"
     )
-
     print(
         "\nIncome comparison (2024 median household income):"
         f"\n  NSAs with a pharmacy:    "
-        f"${output.loc[output.pharmacy_count > 0, 'med_hh_income_2024'].mean():,.0f} mean, "
-        f"${output.loc[output.pharmacy_count > 0, 'med_hh_income_2024'].median():,.0f} median"
+        f"${with_ph['med_hh_income_2024'].mean():,.0f} mean, "
+        f"${with_ph['med_hh_income_2024'].median():,.0f} median"
         f"\n  NSAs without a pharmacy: "
         f"${zero_rows['med_hh_income_2024'].mean():,.0f} mean, "
         f"${zero_rows['med_hh_income_2024'].median():,.0f} median"
@@ -760,9 +1245,10 @@ def main() -> None:
         print(
             zero_rows[
                 [
-                    "nsa_geoid",
                     "nsa_name",
                     "straight_line_mi",
+                    "walk_best_mi",
+                    "walk_avg_mi",
                     "bus_total_mi",
                     "bus_transfers",
                     "rail_total_mi",
