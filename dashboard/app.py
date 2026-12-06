@@ -214,7 +214,7 @@ with tab1:
     )
     fig.update_yaxes(categoryorder="array", categoryarray=list(npu.NPU))
     fig.update_layout(height=640, legend_title_text="", bargap=0.25)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption("Population-weighted average of NSA index values within each NPU.")
 
 with tab2:
@@ -235,7 +235,7 @@ with tab2:
         st.dataframe(
             view.nsmallest(15, "index_user")[cols].round(2),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
     with right:
         pick = st.selectbox("Inspect an NSA", sorted(view.nsa_name))
@@ -284,7 +284,7 @@ with tab2:
         rng.update_layout(
             height=170, xaxis_title="Walking distance (mi)", margin=dict(t=10, b=40)
         )
-        st.plotly_chart(rng, use_container_width=True)
+        st.plotly_chart(rng, width="stretch")
 
 with tab3:
     v = view.dropna(subset=["med_hh_income_2024"]).copy()
@@ -306,7 +306,7 @@ with tab3:
         },
     )
     fig.update_layout(legend_title_text="", height=480)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     rho = v[["index_user", "med_hh_income_2024"]].corr(method="spearman").iloc[0, 1]
     rho_b = view[["index_user", "pct_nh_black_2024"]].corr(method="spearman").iloc[0, 1]
     st.markdown(
@@ -351,7 +351,7 @@ with tab4:
     fig.update_layout(
         height=max(400, 22 * len(t)), xaxis_title="Modeled bus trip (min)"
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.caption(
         "Trip = walk legs at 3 mph + ride at the chosen bus speed + half a headway "
         "of waiting per boarding, to the pharmacy nearest the NSA's representative "
@@ -404,7 +404,7 @@ with tab5:
         fig.update_layout(map=centre)
     else:
         fig.update_layout(mapbox=centre)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     st.markdown(
         "- Map shows the city stops that have coordinates in the 2,000-record ArcGIS "
         "extract; the analysis uses all 2,514 city stops from GTFS.\n"
