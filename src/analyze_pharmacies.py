@@ -84,6 +84,11 @@ RACE_COLUMNS = {
     "pNH_TwoRace_e24": "pct_nh_two_plus_2024",
 }
 
+# shop=chemist is frequently misapplied to non-drugstore businesses (e.g.
+# vehicle emissions testing stations); exclude the obvious ones. Only
+# applies to chemist-only features, never to amenity/healthcare=pharmacy.
+NON_PHARMACY_CHEMIST_PATTERNS = ("emission",)
+
 # Walkable street network (OSM, via osmnx) covering the same metro bbox as
 # the pharmacy fetch, so out-of-city pharmacies are reachable on foot.
 WALK_BBOX = (-84.68, 33.58, -84.18, 33.92)  # west, south, east, north
@@ -379,6 +384,18 @@ def load_pharmacies() -> gpd.GeoDataFrame:
             ):
                 kinds.append(tags[key])
 
+        # chemist-only features whose name describes a non-drugstore
+        # business (e.g. vehicle emissions testing) are mapping errors
+        if (
+            tags.get("amenity") != "pharmacy"
+            and tags.get("healthcare") != "pharmacy"
+            and any(
+                pattern in (tags.get("name") or "").lower()
+                for pattern in NON_PHARMACY_CHEMIST_PATTERNS
+            )
+        ):
+            continue
+
         # display name: OSM name, else street address -- a blank name cell
         # would read as missing data
         name = tags.get("name")
@@ -412,7 +429,41 @@ def load_pharmacies() -> gpd.GeoDataFrame:
         crs="EPSG:4326",
     ).drop_duplicates(subset=["osm_type", "osm_id"])
 
-    print(f"Loaded {len(pharmacies)} pharmacy features from OpenStreetMap")
+    # Collapse co-located representations of the same physical store: OSM
+    # often maps a pharmacy as a node AND as its building footprint, which
+    # would double-count stores inside NSAs. Same-name features within 150 m
+    # are one store; keep the node (or lowest id) for determinism.
+    metric = pharmacies.to_crs("EPSG:26967")  # so distances are in meters
+    order = sorted(
+        range(len(pharmacies)),
+        key=lambda i: (
+            {"node": 0, "relation": 1, "way": 2}.get(pharmacies.iloc[i]["osm_type"], 3),
+            pharmacies.iloc[i]["osm_id"],
+        ),
+    )
+    keep: list[int] = []
+    dropped: set[int] = set()
+    for i in order:
+        if i in dropped:
+            continue
+        keep.append(i)
+        representative = metric.iloc[i]
+        for j in order:
+            if j == i or j in dropped:
+                continue
+            other = metric.iloc[j]
+            if (
+                other["name"]
+                and other["name"] == representative["name"]
+                and other.geometry.distance(representative.geometry) <= 150
+            ):
+                dropped.add(j)
+
+    pharmacies = pharmacies.iloc[sorted(keep)].reset_index(drop=True)
+    print(
+        f"Loaded {len(pharmacies)} pharmacies after cleaning "
+        f"({len(dropped)} co-located duplicates removed)"
+    )
     return pharmacies
 
 
@@ -977,9 +1028,10 @@ def main() -> None:
     nsas = load_nsas().to_crs(CRS)
     pharmacies = load_pharmacies().to_crs(CRS)
 
-    pharmacies.drop(columns=["longitude", "latitude"], errors="ignore").to_file(
-        DATA_DIR / "pharmacies.geojson", driver="GeoJSON"
-    )
+    # GeoJSON requires WGS 84 lon/lat (RFC 7946); write the standard CRS
+    pharmacies.drop(columns=["longitude", "latitude"], errors="ignore").to_crs(
+        "EPSG:4326"
+    ).to_file(DATA_DIR / "pharmacies.geojson", driver="GeoJSON")
 
     counts = count_pharmacies(nsas, pharmacies)
     zero_geoids = counts[counts == 0].index.tolist()
