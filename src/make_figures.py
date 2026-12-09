@@ -1,3 +1,11 @@
+# /// script
+# requires-python = ">=3.13"
+# dependencies = [
+#     "matplotlib",
+#     "numpy",
+#     "pandas",
+# ]
+# ///
 """Stage 3: figures for the report, slides and dashboard backup.
 
 Reads data/processed/*.csv and results/stats.json (from build_index.py),

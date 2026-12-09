@@ -1,3 +1,12 @@
+# /// script
+# requires-python = ">=3.13"
+# dependencies = [
+#     "numpy",
+#     "pandas",
+#     "scikit-learn",
+#     "scipy",
+# ]
+# ///
 """Stage 2: Healthcare (pharmacy) Transit Accessibility Index + statistics.
 
 Reads the tables produced by analyze_pharmacies.py (data/raw/) and writes:
