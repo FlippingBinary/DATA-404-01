@@ -20,7 +20,7 @@ import analyze_pharmacies as ap
 
 geoid = (sys.argv[1] if len(sys.argv) > 1 else "NSA I03").replace("_", " ")
 
-results = pd.read_csv(ap.DATA_DIR / "nsa_pharmacy_access.csv")
+results = pd.read_csv(ap.RAW_DIR / "nsa_pharmacy_access.csv")
 row = results[results.nsa_name == geoid]
 if row.empty:
     raise SystemExit(f"{geoid!r} not found in nsa_pharmacy_access.csv")

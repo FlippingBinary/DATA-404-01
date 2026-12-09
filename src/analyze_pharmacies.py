@@ -10,7 +10,7 @@
 # ///
 """Pharmacy access analysis for MARTA NSAs (Neighborhood Statistical Areas).
 
-Produces three tables (written to data/):
+Produces three tables (written to data/raw/):
   - nsa_pharmacy_access.csv  one row per NSA: counts, 2024 ACS income levels,
                              race/ethnicity shares, the centroid-based model
                              (straight-line nearest pharmacy from the NSA
@@ -57,6 +57,7 @@ from shapely.geometry import LineString, Point
 # -----------------------------
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+RAW_DIR = DATA_DIR / "raw"
 CACHE_DIR = DATA_DIR / "cache"
 
 NSA_QUERY_URL = (
@@ -1031,7 +1032,7 @@ def main() -> None:
     # GeoJSON requires WGS 84 lon/lat (RFC 7946); write the standard CRS
     pharmacies.drop(columns=["longitude", "latitude"], errors="ignore").to_crs(
         "EPSG:4326"
-    ).to_file(DATA_DIR / "pharmacies.geojson", driver="GeoJSON")
+    ).to_file(RAW_DIR / "pharmacies.geojson", driver="GeoJSON")
 
     counts = count_pharmacies(nsas, pharmacies)
     zero_geoids = counts[counts == 0].index.tolist()
@@ -1112,8 +1113,8 @@ def main() -> None:
     stops_table = build_stops_table(
         bus_stops, nsas, walk_graph, walk_dist, walk_label, pharmacies
     )
-    stops_table.to_csv(DATA_DIR / "bus_stop_pharmacy_walk.csv", index=False)
-    print(f"Wrote {DATA_DIR / 'bus_stop_pharmacy_walk.csv'} ({len(stops_table)} rows)")
+    stops_table.to_csv(RAW_DIR / "bus_stop_pharmacy_walk.csv", index=False)
+    print(f"Wrote {RAW_DIR / 'bus_stop_pharmacy_walk.csv'} ({len(stops_table)} rows)")
 
     # ---- intersections table ----
     print("Building intersections table...")
@@ -1126,9 +1127,9 @@ def main() -> None:
         pharmacies,
         transit_label_sets,
     )
-    intersections.to_csv(DATA_DIR / "intersection_pharmacy_access.csv", index=False)
+    intersections.to_csv(RAW_DIR / "intersection_pharmacy_access.csv", index=False)
     print(
-        f"Wrote {DATA_DIR / 'intersection_pharmacy_access.csv'} "
+        f"Wrote {RAW_DIR / 'intersection_pharmacy_access.csv'} "
         f"({len(intersections)} rows)"
     )
 
@@ -1240,8 +1241,8 @@ def main() -> None:
         f"across {len(populated)} populated NSAs"
     )
 
-    output.to_csv(DATA_DIR / "nsa_pharmacy_access.csv", index=False)
-    print(f"\nWrote {DATA_DIR / 'nsa_pharmacy_access.csv'} ({len(output)} rows)")
+    output.to_csv(RAW_DIR / "nsa_pharmacy_access.csv", index=False)
+    print(f"\nWrote {RAW_DIR / 'nsa_pharmacy_access.csv'} ({len(output)} rows)")
 
     zero_rows = output[output.pharmacy_count == 0]
 
