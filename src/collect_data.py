@@ -6,9 +6,14 @@
 # ]
 # ///
 
+from pathlib import Path
+
 import geopandas as gpd
 import requests
 from pyogrio.errors import DataSourceError
+
+RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
+RAW_DIR.mkdir(parents=True, exist_ok=True)
 
 # -----------------------------
 # URLs
@@ -147,10 +152,10 @@ for layer in layers:
 # Save result
 # -----------------------------
 
-stops.to_file("marta_stops_with_demographic_geoids.geojson", driver="GeoJSON")
+stops.to_file(RAW_DIR / "marta_stops_with_demographic_geoids.geojson", driver="GeoJSON")
 
 stops.drop(columns="geometry").to_csv(
-    "marta_stops_with_demographic_geoids.csv", index=False
+    RAW_DIR / "marta_stops_with_demographic_geoids.csv", index=False
 )
 
 print("\nDone.")
