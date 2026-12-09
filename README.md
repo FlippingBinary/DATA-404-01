@@ -36,8 +36,9 @@ docs/              report and slides
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-# Stage 1 needs internet access and takes a while (walk network download, cached afterwards):
-python src/analyze_pharmacies.py      # writes data/*.csv; copy them into data/raw/
+# Stage 1 needs internet access and takes a while (walk network download, cached afterwards);
+# it writes the data/raw/ tables directly:
+python src/analyze_pharmacies.py
 # Stages 2–4 run offline from data/raw/:
 python src/build_index.py
 python src/make_figures.py
@@ -45,6 +46,8 @@ streamlit run dashboard/app.py
 ```
 
 In PyCharm: open the folder, set the interpreter to `.venv`, and run `build_index.py` and then `make_figures.py`. For the dashboard, create a run configuration with module `streamlit` and parameters `run dashboard/app.py`.
+
+If you use [mise](https://mise.jdx.dev), every stage has a task instead: `mise run collect` (stage 0), `mise run pharmacies` (stage 1), `mise run verify 'NSA I03'` (stage 1b), `mise run index` (stage 2), `mise run figures` (stage 3), and `mise run dashboard` (stage 4).
 
 **Demo backup.** If the venue's Wi-Fi fails, every stage after stage 1 runs offline. The dashboard's map tab needs internet only for its base tiles. Static versions of every view are in `figures/`.
 

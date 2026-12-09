@@ -5,10 +5,24 @@ uv = "latest"
 
 [tasks.collect]
 description = "Pull and merge the list of MARTA stops with demographic data"
-dir = "{{ config_root }}/data"
-run = "uv run ../src/collect_data.py"
+run = "uv run src/collect_data.py"
 
 [tasks.pharmacies]
 description = "Count pharmacies per NSA and measure straight-line, bus, and rail distance for NSAs without one"
-dir = "{{ config_root }}/data"
-run = "uv run ../src/analyze_pharmacies.py"
+run = "uv run src/analyze_pharmacies.py"
+
+[tasks.verify]
+description = "Print the full bus path for one NSA, for spot-checking (pass an NSA name, e.g. mise run verify 'NSA F02'; defaults to NSA I03)"
+run = "uv run src/verify_paths.py"
+
+[tasks.index]
+description = "Clean the data and build the access index, vulnerability profile, statistics and clustering"
+run = "uv run src/build_index.py"
+
+[tasks.figures]
+description = "Draw every report, slide and dashboard-backup figure"
+run = "uv run src/make_figures.py"
+
+[tasks.dashboard]
+description = "Interactive Streamlit dashboard"
+run = "uv run --with-requirements dashboard/requirements.txt streamlit run dashboard/app.py"
