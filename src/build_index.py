@@ -468,6 +468,19 @@ reg["z_black"] = zscore(reg.pct_nh_black_2024)
 m1 = ols(reg.access_index, reg[["z_vuln"]])
 m2 = ols(reg.access_index, reg[["z_vuln", "z_dist"]])
 m3 = ols(reg.access_index, reg[["z_vuln", "z_dist", "z_black"]])
+# Multicollinearity check: pairwise Spearman correlations among predictors
+# (plus median income for interpretability) and VIFs of each model
+mc_vars = {"med_hh_income_2024": "Median income", "econ_vulnerability": "Economic vulnerability",
+           "pct_nh_black_2024": "% Black", "dist_downtown_mi": "Distance to downtown"}
+mc = {}
+keys = list(mc_vars)
+for i, a_ in enumerate(keys):
+    for b_ in keys[i + 1:]:
+        d_ = reg[[a_, b_]].dropna()
+        r_, p_ = stats.spearmanr(d_[a_], d_[b_])
+        mc[f"{a_}|{b_}"] = {"a": mc_vars[a_], "b": mc_vars[b_], "n": len(d_),
+                            "spearman": float(r_), "p": float(p_)}
+S["multicollinearity"] = {"pairs": mc, "vif_m2": m2["vif"], "vif_m3": m3["vif"]}
 for name, m in (("m1", m1), ("m2", m2), ("m3", m3)):
     S[f"ols_{name}"] = {k: v for k, v in m.items() if k not in ("resid", "fitted")}
 reg["m2_fitted"], reg["m2_resid"] = m2["fitted"], m2["resid"]
@@ -562,8 +575,8 @@ nsa["cluster_raw"] = km.labels_
 order_c = nsa.groupby("cluster_raw").access_index.mean().sort_values().index
 names_map = {
     2: ["Lower access", "Higher access"],
-    3: ["Pharmacy-access gap", "Moderate access", "High access"],
-    4: ["Pharmacy-access gap", "Below average", "Above average", "High access"],
+    3: ["Low access", "Moderate access", "High access"],
+    4: ["Low access", "Below average", "Above average", "High access"],
 }
 labs = names_map.get(best_k, [f"Group {i+1}" for i in range(best_k)])
 nsa["access_cluster"] = nsa.cluster_raw.map(dict(zip(order_c, labs)))

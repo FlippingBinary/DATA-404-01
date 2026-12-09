@@ -1239,6 +1239,61 @@
       "black": -0.32993042402475964
     }
   },
+  "multicollinearity": {
+    "pairs": {
+      "med_hh_income_2024|econ_vulnerability": {
+        "a": "Median income",
+        "b": "Economic vulnerability",
+        "n": 100,
+        "spearman": -0.9740054005400538,
+        "p": 5.2211364555020525e-65
+      },
+      "med_hh_income_2024|pct_nh_black_2024": {
+        "a": "Median income",
+        "b": "% Black",
+        "n": 100,
+        "spearman": -0.7997863749218214,
+        "p": 1.9004053629787293e-23
+      },
+      "med_hh_income_2024|dist_downtown_mi": {
+        "a": "Median income",
+        "b": "Distance to downtown",
+        "n": 100,
+        "spearman": 0.04717618282403979,
+        "p": 0.6411508908783112
+      },
+      "econ_vulnerability|pct_nh_black_2024": {
+        "a": "Economic vulnerability",
+        "b": "% Black",
+        "n": 102,
+        "spearman": 0.8095992039525509,
+        "p": 7.127404621838411e-25
+      },
+      "econ_vulnerability|dist_downtown_mi": {
+        "a": "Economic vulnerability",
+        "b": "Distance to downtown",
+        "n": 102,
+        "spearman": -0.12521881099154192,
+        "p": 0.2098405431100178
+      },
+      "pct_nh_black_2024|dist_downtown_mi": {
+        "a": "% Black",
+        "b": "Distance to downtown",
+        "n": 102,
+        "spearman": 0.1292479137705746,
+        "p": 0.1954271509073355
+      }
+    },
+    "vif_m2": {
+      "z_vuln": 1.0131070000866325,
+      "z_dist": 1.0131070000866327
+    },
+    "vif_m3": {
+      "z_vuln": 4.062680972837493,
+      "z_dist": 1.160310087252616,
+      "z_black": 4.0443605425419324
+    }
+  },
   "ols_m1": {
     "n": 102,
     "coef": {
@@ -1568,6 +1623,18 @@
       "income": 100031.0
     },
     {
+      "access_cluster": "Low access",
+      "n": 27,
+      "pop": 104636,
+      "access": 19.72,
+      "walk": 2.51,
+      "bus": 2.8,
+      "rail": 3.64,
+      "stops10": 0.53,
+      "black": 83.49,
+      "income": 52510.0
+    },
+    {
       "access_cluster": "Moderate access",
       "n": 43,
       "pop": 202626,
@@ -1578,18 +1645,6 @@
       "stops10": 3.58,
       "black": 47.27,
       "income": 79506.0
-    },
-    {
-      "access_cluster": "Pharmacy-access gap",
-      "n": 27,
-      "pop": 104636,
-      "access": 19.72,
-      "walk": 2.51,
-      "bus": 2.8,
-      "rail": 3.64,
-      "stops10": 0.53,
-      "black": 83.49,
-      "income": 52510.0
     }
   ],
   "scenario": {

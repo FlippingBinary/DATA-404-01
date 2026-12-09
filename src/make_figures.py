@@ -86,7 +86,7 @@ for i, (title, items, col) in enumerate(stages):
         ax.annotate("", xy=(x + w + gap - 0.02, 2.15), xytext=(x + w + 0.02, 2.15),
                     arrowprops=dict(arrowstyle="-|>", color=TEXT2, lw=1))
 ax.text(0.1, 4.35, "Implemented end-to-end workflow", fontsize=12, weight="bold")
-ax.text(0.1, 0.08, "Orange stage = data-quality layer added after proposal feedback",
+ax.text(0.1, 0.08, "Orange stage = data-quality checks",
         fontsize=8, color=TEXT2)
 save(fig, "fig01_architecture.png")
 

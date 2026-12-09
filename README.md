@@ -29,7 +29,7 @@ docs/              report and slides
 | 1b | `src/verify_paths.py "NSA I03"` | Prints the full bus path for one NSA, for spot-checking | console |
 | 2 | `src/build_index.py` | Cleans the data, builds the access index (equal-weight and PCA), the separate vulnerability profile, correlations, OLS with HC3 errors, sensitivity checks, clustering and the frequency scenario | `data/processed/*.csv`, `results/stats.json` |
 | 3 | `src/make_figures.py` | Draws every figure | `figures/*.png` |
-| 4 | `dashboard/app.py` | Interactive dashboard | browser |
+| 4 | `dashboard/app.py` | Interactive Streamlit dashboard (also deployable on Streamlit Community Cloud with `dashboard/app.py` as the main file; `dashboard/requirements.txt` lists its packages) | browser |
 
 ## Setup and run (PyCharm or terminal)
 
@@ -60,7 +60,7 @@ In PyCharm: open the folder, set the interpreter to `.venv`, and run `build_inde
 
 ## Method in one paragraph
 
-**Access** and **vulnerability** are two separate constructs. The *Pharmacy Transit Accessibility Index* uses access variables only: average walk, bus-trip and rail-trip distance to the nearest pharmacy (averaged over every intersection in the NSA), plus the share of the NSA's bus stops within a 10-minute walk (0.5 mi) of a pharmacy. Each variable is z-scored and oriented so that higher means better; the four are averaged with equal weights and rescaled to 0–100. The *vulnerability profile* uses only income and race variables. The two are related with Spearman correlations and a small OLS model (index ~ economic vulnerability + distance to downtown) with HC3 standard errors. Robustness checks: PCA weights, dropping one component at a time, 1,000 random weight sets, and a centroid-only version. NPU values are population-weighted roll-ups of NSA values.
+**Access** and **vulnerability** are two separate constructs. The *Pharmacy Transit Accessibility Index* uses access variables only: average walk, bus-trip and rail-trip distance to the nearest pharmacy (averaged over every intersection in the NSA), plus the share of the NSA's bus stops within a 10-minute walk (0.5 mi) of a pharmacy. Each variable is z-scored and oriented so that higher means better; the four are averaged with equal weights and rescaled to 0–100. The *vulnerability profile* uses only income and race variables. The two are related with Spearman correlations and a small OLS model (index ~ economic vulnerability + distance to downtown) with HC3 standard errors, plus a multicollinearity check (pairwise predictor correlations and VIFs). Robustness checks: PCA weights, dropping one component at a time, 1,000 random weight sets, and a centroid-only version. NPU values are population-weighted roll-ups of NSA values.
 
 ## Limitations
 
